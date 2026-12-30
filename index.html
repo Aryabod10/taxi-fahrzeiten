@@ -84,6 +84,7 @@
   .sheet th { font-size: 13px; font-weight: 500; }
   .sheet th small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; }
   .sheet td::before { content: none !important; }
+  .sheet .weeks { margin: 16px 0 4px; font-size: 13px; line-height: 20px; font-weight: 500; }
   .sheet .origin { margin-top: 8px; color: var(--second); font-size: 11px; line-height: 16px; }
 
   @media (max-width: 720px) {
@@ -106,10 +107,11 @@
     body.one .person { break-after: auto; }
     .scroll { overflow: visible; margin: 0; border: 0; }
     .sheet { min-width: 0; }
-    .sheet table { width: calc(100% - 1px); font-size: 8.5pt; line-height: 10pt; }
-    .sheet th, .sheet td, .sheet td:last-child { height: 6mm; padding: .3mm .5mm; }
+    .sheet table { width: calc(100% - 1px); font-size: 8.5pt; line-height: 9.5pt; }
+    .sheet th, .sheet td, .sheet td:last-child { height: 5.6mm; padding: 0 .5mm; }
     .sheet th { font-size: 8pt; }
     .sheet h3 { margin: 4mm 0 3mm; }
+    .sheet .weeks { margin: 2.5mm 0 1mm; font-size: 8.5pt; line-height: 10pt; }
     .sheet .origin { margin-top: 1mm; font-size: 7.5pt; line-height: 10pt; }
     .sheet tr { break-inside: avoid; }
     * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
@@ -378,20 +380,39 @@ const DAY = 24 * 60, monthOf = t => new Date(t * 60000).toISOString().slice(0, 7
 const monthName = month => new Date(`${month}-01`).toLocaleDateString("de-AT", { month: "long", year: "numeric", timeZone: "UTC" });
 const hhmm = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
 
+const dayOf = shift => Math.floor(shift[0].start / DAY) * DAY; // a shift counts on the day it began
+const workedOf = shifts => shifts.reduce((sum, s) => sum + s.at(-1).end - s[0].start - pausesOf(s).reduce((p, { from, to }) => p + to - from, 0), 0);
+
+// Working time from Monday to Sunday. A week can reach into the next month, so this needs all shifts of the driver.
+function weekTotals(month, shifts, listedDays) {
+  const first = toMinutes(`${month}-01`), head = el("tr"), row = el("tr");
+  const add = (title, text) => { const cell = el("th", "", title); cell.scope = "col"; head.append(cell); row.append(el("td", "", text)); };
+  const date = t => new Date(t * 60000).toLocaleDateString("de-AT", { day: "numeric", month: "numeric", timeZone: "UTC" });
+  let missing = false;
+  for (let monday = first - (first / DAY + 3) % 7 * DAY; monday < first || monthOf(monday) === month; monday += 7 * DAY) { // 1 January 1970 was a Thursday
+    const listed = [0, 1, 2, 3, 4, 5, 6].filter(i => listedDays.has(monday + i * DAY)).length;
+    if (listed < 7) missing = true;
+    add(`${date(monday)} – ${date(monday + 6 * DAY)}`,
+      (listed ? hhmm(workedOf(shifts.filter(s => dayOf(s) >= monday && dayOf(s) < monday + 7 * DAY))) : "") + (listed < 7 ? " *" : ""));
+  }
+  add("Monat gesamt", hhmm(workedOf(shifts.filter(s => monthOf(s[0].start) === month))));
+  return [el("p", "weeks", "Arbeitszeit pro Woche, Montag bis Sonntag (ohne Pausen)"), el("table", "", el("thead", "", head), el("tbody", "", row)),
+    missing ? el("p", "origin", "* Woche nicht vollständig, für mindestens einen Tag gibt es keine Fahrten in den Listen.") : ""];
+}
+
 // The paper form "Arbeitszeitaufzeichnungen": a shift stands on the day it began.
 // A day off gets a dash. A day on which no driver has a trip stays empty, its list is probably missing.
 function sheet(name, month, shifts, listedDays) {
   const first = toMinutes(`${month}-01`), body = el("tbody");
   for (let date = first; monthOf(date) === month; date += DAY) {
-    const today = shifts.filter(s => Math.floor(s[0].start / DAY) * DAY === date), number = String((date - first) / DAY + 1);
+    const today = shifts.filter(s => dayOf(s) === date), number = String((date - first) / DAY + 1);
     const none = listedDays.has(date) ? "–" : "";
     if (!today.length) { body.append(el("tr", "", ...[number, none, none, none, none, ""].map(text => el("td", "", text)))); continue; }
-    const worked = today.reduce((sum, s) => sum + s.at(-1).end - s[0].start - pausesOf(s).reduce((p, { from, to }) => p + to - from, 0), 0);
     today.forEach((s, i) => {
       const whole = text => { const cell = el("td", "", text); cell.rowSpan = today.length; return cell; };
       body.append(el("tr", "", ...(i ? [] : [whole(number)]), el("td", "", clock(s[0].start)), el("td", "", clock(s.at(-1).end)),
         el("td", "", pausesOf(s).map(({ from, to }) => `${clock(from)}\u2060–\u2060${clock(to)}`).join(" / ") || "–"),
-        ...(i ? [] : [whole(hhmm(worked)), whole("")])));
+        ...(i ? [] : [whole(hhmm(workedOf(today))), whole("")])));
     });
   }
   const table = el("table"), head = el("tr"), widths = [5, 12, 11, 44, 13, 15];
@@ -404,13 +425,13 @@ function sheet(name, month, shifts, listedDays) {
   table.append(el("thead", "", head), body);
   return el("div", "sheet",
     el("div", "top", el("div", "", name || "\u00a0", el("small", "", "Nachname und Vorname")), el("div", "", monthName(month), el("small", "", "Monat und Jahr"))),
-    el("h3", "", "Arbeitszeitaufzeichnungen"), table,
+    el("h3", "", "Arbeitszeitaufzeichnungen"), table, ...weekTotals(month, shifts, listedDays),
     el("p", "origin", "Erstellt aus den Fahrtenlisten. Arbeitsbeginn ist die erste Bestellung, Arbeitsende das Ende der letzten Fahrt."));
 }
 
 function personSheet(person, month, listedDays) {
-  const shifts = findShifts(person.trips).filter(s => monthOf(s[0].start) === month), plates = person.plates.join(", ");
-  if (!shifts.length) return "";
+  const shifts = findShifts(person.trips), plates = person.plates.join(", ");
+  if (!shifts.some(s => monthOf(s[0].start) === month)) return "";
   const save = el("button", "", "Als PDF speichern"), title = person.name || plates;
   const section = el("section", "person", el("div", "", el("h2", "", person.name ? `${title}, ${plates}` : title), save),
     person.others.length ? el("p", "warn", `Achtung: In diesem Taxi steht auch ${person.others.join(", ")}. Dieses Blatt enthält die Fahrten von allen.`) : "",
@@ -523,10 +544,13 @@ if (location.hash === "#test") {
   same(groupByDriver({ "W-1TX": [by(["Max Muster"]), by(["Muster", "Max"])], "W-2TX": [by(["Muster", "Max"]), by(["Eva Beispiel"])] })
     .map(p => [p.name, p.plates.length, p.others]), [["Muster Max", 2, ["Eva Beispiel"]]]);
   const june = toMinutes("2024-06-01"), at = (a, b) => ({ start: june + a, end: june + b });
-  const rows = [...sheet("", "2024-06", [[at(1230, 1410), at(1440, 1620)], [at(DAY, DAY + 60)], [at(DAY + 600, DAY + 690)]], new Set([june, june + 2 * DAY])).querySelectorAll("tbody tr")]
+  const rows = [...sheet("", "2024-06", [[at(1230, 1410), at(1440, 1620)], [at(DAY, DAY + 60)], [at(DAY + 600, DAY + 690)]], new Set([june, june + 2 * DAY])).querySelector("tbody").rows]
     .map(row => [...row.cells].map(c => c.textContent.replace(/\u2060/g, "")).join("|"));
   same(rows.slice(0, 5), ["1|20:30|03:00|23:31–23:59|6:02|", "2|00:00|01:00|–|2:30|", "10:00|11:30|–", "3|–|–|–|–|", "4|||||"]);
   same(rows.length, 31);
+  // June 2024 starts on a Saturday, so its first week began on 27 May
+  const week = weekTotals("2024-06", [[at(-DAY, -DAY + 60)], [at(DAY, DAY + 90)], [at(2 * DAY, 2 * DAY + 30)]], new Set([-5, -4, -3, -2, -1, 0, 1, 2].map(i => june + i * DAY)))[1];
+  same([...week.rows].map(row => [...row.cells].filter((_, i) => i < 2 || i === 5).map(c => c.textContent)), [["27.5. – 2.6.", "3.6. – 9.6.", "Monat gesamt"], ["2:30", "0:30 *", "2:00"]]);
   document.title = "Self-check OK";
 }
 </script>
