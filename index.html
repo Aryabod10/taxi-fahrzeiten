@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taxi-Fahrzeiten</title>
+<style>
+  :root {
+    --page: #f4f4f3; --card: #fff; --track: #ececea; --line: rgb(28 28 26 / 10%);
+    --ink: #1c1c1a; --second: #55554f; --muted: #6e6e67; --taxi: #f5bd1f; --error: #a3261b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/24px system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+  body.dragging { outline: 3px solid var(--taxi); outline-offset: -3px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  h1 { flex: 1; font-size: 28px; line-height: 36px; font-weight: 600; letter-spacing: -.01em; }
+  button { height: 44px; padding: 0 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; transition: background-color .15s; }
+  button:hover { background: var(--track); }
+  button.primary { border-color: transparent; background: var(--ink); color: #fff; }
+  button.primary:hover { background: #3a3a36; }
+  button:focus-visible { outline: 3px solid var(--taxi); outline-offset: 2px; }
+
+  #empty { margin-top: 32px; padding: 72px 24px; border: 2px dashed #c9c9c4; border-radius: 16px; text-align: center; }
+  #empty h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+  #empty p { margin: 8px 0 24px; color: var(--second); }
+
+  #files { margin-top: 16px; list-style: none; color: var(--second); font-size: 14px; line-height: 24px; overflow-wrap: anywhere; }
+  #files b { display: inline-block; width: 104px; color: var(--ink); font-weight: 500; }
+  #notes { margin-top: 12px; color: var(--muted); font-size: 14px; line-height: 20px; }
+  #notes p + p { margin-top: 4px; }
+  #errors { color: var(--error); }
+  #errors p { margin-top: 12px; }
+
+  .taxi { margin-top: 40px; }
+  .plate { display: inline-flex; overflow: hidden; border: 1px solid #b9b9b3; border-radius: 6px; background: #fff; font-size: 20px; line-height: 32px; font-weight: 600; letter-spacing: .03em; }
+  .plate::before { content: "A"; width: 20px; background: #1f4aa8; color: #fff; font-size: 11px; line-height: 40px; text-align: center; letter-spacing: 0; }
+  .plate span { margin: 2px 0; padding: 0 12px; border: solid #c8372d; border-width: 1px 0; }
+
+  .shift { display: grid; grid-template-columns: 224px 1fr; gap: 24px 32px; margin-top: 12px; padding: 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+  .shift h3 { font-size: 16px; line-height: 24px; font-weight: 600; }
+  .range { color: var(--second); }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+  dt { color: var(--muted); font-size: 14px; line-height: 20px; }
+  dd { font-size: 18px; line-height: 28px; font-weight: 600; white-space: nowrap; }
+  .line { position: relative; height: 28px; min-width: 6px; border-radius: 6px; background: var(--track); overflow: hidden; }
+  .line i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--taxi); }
+  .hours { position: relative; height: 24px; color: var(--muted); font-size: 12px; line-height: 24px; }
+  .hours span { position: absolute; transform: translateX(-50%); }
+  table { width: 100%; max-width: 440px; table-layout: fixed; margin-top: 8px; border-collapse: collapse; font-size: 15px; }
+  td { padding: 4px 0; border-top: 1px solid var(--line); }
+  tr:first-child td { border-top: 0; }
+  td:last-child { text-align: right; }
+  td:first-child::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 10px; border-radius: 3px; background: var(--taxi); }
+  .pause { color: var(--second); }
+  .pause td:first-child::before { background: #d6d6d1; }
+
+  @media (max-width: 720px) {
+    main { padding: 20px 16px 48px; }
+    h1 { flex-basis: 100%; }
+    .shift { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
+  }
+  @media print {
+    body { background: #fff; }
+    button { display: none; }
+    .shift { break-inside: avoid; }
+    * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Taxi-Fahrzeiten</h1>
+    <button id="clear" hidden>Alles entfernen</button>
+    <button id="more" class="primary" hidden>Dateien hinzufügen</button>
+  </header>
+  <section id="empty">
+    <h2>Fahrtenlisten hinzufügen</h2>
+    <p>Listen von Uber, Bolt und 31300, beliebig viele auf einmal<br>Sie können die Dateien auch auf diese Seite ziehen</p>
+    <button id="choose" class="primary">Dateien auswählen</button>
+  </section>
+  <input id="input" type="file" accept=".xlsx,.csv" multiple hidden>
+  <ul id="files"></ul>
+  <div id="errors" role="alert"></div>
+  <div id="notes"></div>
+  <div id="taxis"></div>
+</main>
+<script>
+"use strict";
+// Everything runs in this page, the files never leave the computer.
+// All times are in minutes since 1970, exactly as written in the export (no time zones).
+const PAUSE = 30;          // a gap this long counts as a pause
+// shortcut: a gap this long ends the shift, change it if real pauses get longer or rests shorter
+const NEW_SHIFT = 6 * 60;
+
+// Columns of each export the page recognises
+const FORMATS = {
+  "Uber": { plate: "Kennzeichen", start: "Zeitpunkt der Fahrtbestellung", end: "Ankunftszeit der Fahrt", status: "Fahrtstatus" },
+  "Bolt": { plate: "Kennzeichen", start: "Angefordet", end: "Zahlung", status: "Auftragsstatus", date: "Datum" },
+  "31300": { plate: "Fahrzeug", start: "Zeitpunkt", end: "Zeitpunkt", status: "Status" }, // only one time per job
+  "Ältere Liste": { plate: "Fahrzeug", start: "Fahrtbeginn", end: "Fahrtende" },
+};
+const COMPLETED = ["completed", "Abgeschlossen"];
+
+/* ---------- Reading files ---------- */
+
+async function unzip(buffer) {
+  const view = new DataView(buffer), files = {};
+  let at = buffer.byteLength - 22;
+  while (at >= 0 && view.getUint32(at, true) !== 0x06054b50) at--;
+  if (at < 0) throw new Error("Das ist keine lesbare Excel-Datei.");
+  let entry = view.getUint32(at + 16, true);
+  for (let left = view.getUint16(at + 10, true); left > 0; left--) {
+    const nameLength = view.getUint16(entry + 28, true);
+    const name = new TextDecoder().decode(new Uint8Array(buffer, entry + 46, nameLength));
+    const local = view.getUint32(entry + 42, true);
+    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    const data = new Blob([new Uint8Array(buffer, start, view.getUint32(entry + 20, true))]);
+    const packed = view.getUint16(entry + 10, true) !== 0;
+    files[name] = () => new Response(packed ? data.stream().pipeThrough(new DecompressionStream("deflate-raw")) : data).text();
+    entry += 46 + nameLength + view.getUint16(entry + 30, true) + view.getUint16(entry + 32, true);
+  }
+  return files;
+}
+
+const all = (node, tag) => [...node.getElementsByTagNameNS("*", tag)];
+const textOf = node => all(node, "t").filter(t => t.parentNode.localName !== "rPh").map(t => t.textContent).join("");
+
+async function readXlsx(buffer) {
+  const files = await unzip(buffer);
+  const xml = async name => new DOMParser().parseFromString(files[name] ? await files[name]() : "<x/>", "text/xml");
+  const id = [...all(await xml("xl/workbook.xml"), "sheet")[0].attributes].find(a => a.localName === "id" && a.prefix).value;
+  const target = all(await xml("xl/_rels/workbook.xml.rels"), "Relationship").find(r => r.getAttribute("Id") === id).getAttribute("Target");
+  const sheet = await xml(target.startsWith("/") ? target.slice(1) : "xl/" + target);
+  const strings = all(await xml("xl/sharedStrings.xml"), "si").map(textOf);
+  return all(sheet, "row").map(row => {
+    const cells = [];
+    for (const cell of all(row, "c")) {
+      const letters = (cell.getAttribute("r") || "").replace(/\d/g, "");
+      const column = letters ? [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1 : cells.length;
+      const type = cell.getAttribute("t") || "n", value = all(cell, "v")[0]?.textContent ?? "";
+      cells[column] = type === "s" ? strings[value] : type === "inlineStr" ? textOf(cell) : type === "n" && value !== "" ? Number(value) : value;
+    }
+    return Array.from(cells, value => value ?? "");
+  });
+}
+
+function parseCsv(text) {
+  const rows = [[""]];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], row = rows.at(-1);
+    if (c === '"' && quoted && text[i + 1] === '"') { row[row.length - 1] += c; i++; }
+    else if (c === '"') quoted = !quoted;
+    else if (c === "," && !quoted) row.push("");
+    else if (c === "\n" && !quoted) rows.push([""]);
+    else if (c !== "\r") row[row.length - 1] += c;
+  }
+  return rows;
+}
+
+// Some exports are CSV text sitting in the first column of an Excel sheet
+const splitPacked = row => typeof row[0] === "string" && row[0].includes(",") && !row.slice(1).some(v => v !== "") ? parseCsv(row[0])[0] : row;
+
+/* ---------- Trips ---------- */
+
+function toMinutes(value) {
+  if (typeof value === "number") return Math.floor(Math.round((value - 25569) * 86400) / 60); // Excel date
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d))?/.exec(value);
+  if (!m) throw new Error(`Das Datum „${value}“ ist nicht lesbar.`);
+  return Date.UTC(m[1], m[2] - 1, m[3], m[4] || 0, m[5] || 0) / 60000;
+}
+
+function clockMinutes(value) {
+  if (typeof value === "number") return Math.floor(Math.round(value % 1 * 86400) / 60);
+  const m = /^(\d\d?):(\d\d)/.exec(value);
+  if (!m) throw new Error(`Die Uhrzeit „${value}“ ist nicht lesbar.`);
+  return m[1] * 60 + +m[2];
+}
+
+function readTrips(rows) {
+  rows = rows.map(splitPacked);
+  // The umlaut in Bolt's "Zahlung bestätigt" arrives garbled, so shorten that name
+  const header = (rows[0] || []).map(name => String(name).startsWith("Zahlung best") ? "Zahlung" : name);
+  const found = Object.entries(FORMATS).find(([, columns]) => Object.values(columns).every(c => header.includes(c)));
+  if (!found) throw new Error("Das ist keine bekannte Fahrtenliste (Uber, Bolt oder 31300).");
+  const [source, columns] = found, trips = [], skipped = [];
+  for (const row of rows.slice(1)) {
+    const get = key => row[header.indexOf(columns[key])] ?? "";
+    const plate = String(get("plate")).trim();
+    if (!plate) continue; // empty row or total
+    let start = get("start"), end = get("end");
+    const skip = () => skipped.push([plate, get("start"), get("end")].join("|"));
+    if (start === "" || end === "" || (columns.status && !COMPLETED.includes(get("status")))) { skip(); continue; }
+    if (columns.date) {
+      const day = toMinutes(get("date"));
+      start = day + clockMinutes(start);
+      end = day + clockMinutes(end);
+      if (end < start) start -= 24 * 60; // Bolt gives the date the trip ended
+    } else {
+      start = toMinutes(start);
+      end = toMinutes(end);
+    }
+    if (end < start) { skip(); continue; }
+    trips.push({ plate, start, end });
+  }
+  return { source, trips, skipped };
+}
+
+// "123", "W 123 TX" and "W-123TX" are one taxi
+function groupByTaxi(trips) {
+  const key = plate => plate.replace(/[^\p{L}\d]/gu, "").toUpperCase(), names = {}, taxis = {};
+  for (const plate of trips.map(t => t.plate).sort()) names[key(plate)] = plate;
+  for (const short of Object.keys(names).filter(k => /^\d+$/.test(k))) {
+    const full = Object.keys(names).filter(k => k !== short && k.replace(/\D/g, "") === short);
+    if (full.length === 1) names[short] = names[full[0]]; // otherwise it is unclear which taxi is meant
+  }
+  for (const trip of trips) (taxis[names[key(trip.plate)]] ??= []).push(trip);
+  return taxis;
+}
+
+// Trips that overlap, or are in several files, merge into one block, so nothing counts twice
+function findShifts(trips) {
+  const shifts = [];
+  for (const { start, end } of [...trips].sort((a, b) => a.start - b.start)) {
+    const block = shifts.at(-1)?.at(-1), gap = block ? start - block.end : NEW_SHIFT;
+    if (gap >= NEW_SHIFT) shifts.push([{ start, end }]);
+    else if (gap >= PAUSE) shifts.at(-1).push({ start, end });
+    else block.end = Math.max(block.end, end);
+  }
+  return shifts;
+}
+
+/* ---------- Page ---------- */
+
+const $ = id => document.getElementById(id);
+const files = new Map(); // file -> readTrips() result
+
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children);
+  return node;
+}
+const clock = t => new Date(t * 60000).toISOString().slice(11, 16);
+const day = t => new Date(t * 60000).toLocaleDateString("de-AT", { weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const range = (a, b) => `${clock(a)} – ${clock(b)}`;
+const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+
+function shiftCard(blocks, longest) {
+  const begin = blocks[0].start, finish = blocks.at(-1).end, span = Math.max(finish - begin, 1);
+  const driving = blocks.reduce((sum, b) => sum + b.end - b.start, 0);
+  const summary = el("div", "", el("h3", "", day(begin)), el("p", "range", range(begin, finish)),
+    el("dl", "", el("div", "", el("dt", "", "Fahrzeit"), el("dd", "", duration(driving))),
+                 el("div", "", el("dt", "", "Pausen"), el("dd", "", duration(finish - begin - driving)))));
+
+  // Every shift uses the same scale, so their lengths can be compared
+  const line = el("div", "line"), hours = el("div", "hours"), table = el("table");
+  line.style.width = `${span / longest * 100}%`;
+  const body = table.createTBody();
+  blocks.forEach((b, i) => {
+    const bar = el("i");
+    bar.style.left = `${(b.start - begin) / span * 100}%`;
+    bar.style.width = `${(b.end - b.start) / span * 100}%`;
+    line.append(bar);
+    if (i) body.append(el("tr", "pause", el("td", "", "Pause"), el("td", "", range(blocks[i - 1].end, b.start)), el("td", "", duration(b.start - blocks[i - 1].end))));
+    const known = b.end > b.start;
+    body.append(el("tr", "", el("td", "", "Fahrt"), el("td", "", known ? range(b.start, b.end) : clock(b.start)), el("td", "", known ? duration(b.end - b.start) : "unbekannt")));
+  });
+  for (let t = Math.ceil(begin / 120) * 120; t <= finish; t += 120) {
+    const label = el("span", "", clock(t));
+    label.style.left = `${(t - begin) / longest * 100}%`;
+    hours.append(label);
+  }
+  const chart = el("div", "", line, hours);
+  chart.setAttribute("aria-hidden", "true"); // the table says the same
+  return el("article", "shift", summary, el("div", "", chart, table));
+}
+
+function show() {
+  const loaded = [...files.values()], any = loaded.length > 0;
+  $("empty").hidden = any;
+  $("clear").hidden = $("more").hidden = !any;
+  $("files").replaceChildren(...loaded.map(f => el("li", "", el("b", "", f.source), f.name)));
+
+  const skipped = new Set(loaded.flatMap(f => f.skipped)).size, has = source => loaded.some(f => f.source === source);
+  $("notes").replaceChildren(...[
+    any && "Unterbrechungen unter 30 Minuten zählen als Fahrzeit.",
+    has("Bolt") && "Bolt-Listen enden um Mitternacht. Bei Nachtschichten bitte auch die Bolt-Liste vom nächsten Tag hinzufügen.",
+    has("31300") && "31300 nennt nur eine Uhrzeit pro Auftrag, daher ist die Dauer dieser Fahrten unbekannt.",
+    skipped && `Nicht mitgezählt, weil keine abgeschlossene Fahrt (z. B. storniert): ${skipped}`,
+  ].filter(Boolean).map(text => el("p", "", text)));
+
+  const taxis = Object.entries(groupByTaxi(loaded.flatMap(f => f.trips))).sort(([a], [b]) => a.localeCompare(b, "de", { numeric: true }))
+    .map(([plate, trips]) => [plate, findShifts(trips)]);
+  const longest = Math.max(1, ...taxis.flatMap(([, shifts]) => shifts.map(s => s.at(-1).end - s[0].start)));
+  $("taxis").replaceChildren(...taxis.map(([plate, shifts]) =>
+    el("section", "taxi", el("h2", "plate", el("span", "", plate)), ...shifts.map(s => shiftCard(s, longest)))));
+}
+
+async function addFiles(list) {
+  $("errors").replaceChildren();
+  for (const file of list) {
+    try {
+      const rows = /\.csv$/i.test(file.name) ? parseCsv(await file.text()) : await readXlsx(await file.arrayBuffer());
+      files.set(`${file.name}|${file.size}|${file.lastModified}`, { name: file.name, ...readTrips(rows) });
+    } catch (error) { // one bad file must not lose the others
+      $("errors").append(el("p", "", `${file.name} wurde nicht hinzugefügt. ${error.message}`));
+    }
+  }
+  show();
+}
+
+$("choose").onclick = $("more").onclick = () => $("input").click();
+$("input").onchange = async () => { await addFiles([...$("input").files]); $("input").value = ""; };
+$("clear").onclick = () => { files.clear(); $("errors").replaceChildren(); show(); };
+ondragover = event => { event.preventDefault(); document.body.classList.add("dragging"); };
+ondragleave = event => { if (!event.relatedTarget) document.body.classList.remove("dragging"); };
+ondrop = event => { event.preventDefault(); document.body.classList.remove("dragging"); addFiles([...event.dataTransfer.files]); };
+
+// Self-check: open the page with #test at the end of the address
+if (location.hash === "#test") {
+  const same = (got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`Self-check: ${JSON.stringify(got)} is not ${JSON.stringify(want)}`); };
+  const trip = (start, end, plate = "W-1TX") => ({ plate, start, end });
+  same(findShifts([trip(100, 200), trip(0, 60), trip(10, 20), trip(89, 95), trip(560, 570)]), [[{ start: 0, end: 200 }], [{ start: 560, end: 570 }]]);
+  same(findShifts([trip(0, 60), trip(90, 95), trip(0, 60)]), [[{ start: 0, end: 60 }, { start: 90, end: 95 }]]);
+  const midnight = toMinutes("2024-06-01");
+  const cells = ["Datum", "Zahlung bestätigt", "Angefordet", "Auftragsstatus", "Kennzeichen"];
+  const want = [trip(midnight - 18, midnight + 1)];
+  same(readTrips([cells, ["2024-06-01", "00:01", "23:42", "Abgeschlossen", "W-1TX"]]).trips, want);
+  same(readTrips([cells, [45444, 1 / 1440, 1422 / 1440, "Abgeschlossen", "W-1TX"]]).trips, want); // as Excel dates
+  same(Object.keys(groupByTaxi([trip(0, 1), trip(0, 1, "1")])), ["W-1TX"]);
+  same(Object.keys(groupByTaxi([trip(0, 1), trip(0, 1, "1"), trip(0, 1, "W-1ATX")])).length, 3);
+  same(parseCsv('a,"b, ""c"""\r\nd'), [["a", 'b, "c"'], ["d"]]);
+  document.title = "Self-check OK";
+}
+</script>
+</body>
+</html>
