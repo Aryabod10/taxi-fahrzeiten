@@ -6,6 +6,7 @@
 <title>Taxi-Fahrzeiten</title>
 <style>
   :root {
+    color-scheme: light;
     --page: #f4f4f3; --card: #fff; --track: #ececea; --line: rgb(28 28 26 / 10%);
     --ink: #1c1c1a; --second: #55554f; --muted: #6e6e67; --taxi: #f5bd1f; --error: #a3261b;
   }
@@ -24,9 +25,12 @@
   button.primary:hover { background: #3a3a36; }
   button:focus-visible { outline: 3px solid var(--taxi); outline-offset: 2px; }
 
-  #empty { margin-top: 32px; padding: 72px 24px; border: 2px dashed #c9c9c4; border-radius: 16px; text-align: center; }
-  #empty h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
-  #empty p { margin: 8px 0 24px; color: var(--second); }
+  #empty { margin-top: 24px; padding: 88px 24px 96px; border: 1px solid var(--line); border-radius: 20px; background: var(--card); text-align: center; }
+  #empty svg { display: block; margin: 0 auto 32px; }
+  #empty h2 { font-size: 44px; line-height: 52px; font-weight: 600; letter-spacing: -.02em; }
+  #empty p { max-width: 480px; margin: 12px auto 0; color: var(--second); font-size: 18px; line-height: 28px; text-wrap: balance; }
+  #empty button { height: 52px; margin-top: 32px; padding: 0 28px; font-size: 18px; }
+  #empty .hint { margin-top: 20px; color: var(--muted); font-size: 14px; line-height: 20px; }
 
   #files { margin-top: 16px; list-style: none; color: var(--second); font-size: 14px; line-height: 24px; overflow-wrap: anywhere; }
   #files b { display: inline-block; width: 104px; color: var(--ink); font-weight: 500; }
@@ -61,6 +65,8 @@
   @media (max-width: 720px) {
     main { padding: 20px 16px 48px; }
     h1 { flex-basis: 100%; }
+    #empty { padding: 48px 20px 56px; }
+    #empty h2 { font-size: 36px; line-height: 44px; }
     .shift { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
   }
   @media print {
@@ -79,9 +85,15 @@
     <button id="more" class="primary" hidden>Dateien hinzufügen</button>
   </header>
   <section id="empty">
-    <h2>Fahrtenlisten hinzufügen</h2>
-    <p>Listen von Uber, Bolt und 31300, beliebig viele auf einmal<br>Sie können die Dateien auch auf diese Seite ziehen</p>
+    <svg width="136" height="68" viewBox="0 0 136 68" aria-hidden="true">
+      <path d="M22 4h92a8 8 0 0 1 7.800 6.200L132 56H4L14.200 10.200A8 8 0 0 1 22 4z" fill="#f5bd1f"/>
+      <rect y="56" width="136" height="10" rx="4" fill="#1c1c1a"/>
+      <text x="68" y="41" text-anchor="middle" font-size="28" font-weight="700" letter-spacing="2" fill="#1c1c1a">TAXI</text>
+    </svg>
+    <h2>Willkommen</h2>
+    <p>Fügen Sie Ihre Fahrtenlisten von Uber und Bolt hinzu und sehen Sie für jedes Taxi die Fahrzeiten und Pausen.</p>
     <button id="choose" class="primary">Dateien auswählen</button>
+    <p class="hint">Sie können mehrere Dateien auf einmal auswählen oder auf diese Seite ziehen. Ihre Dateien bleiben auf diesem Gerät.</p>
   </section>
   <input id="input" type="file" accept=".xlsx,.csv" multiple hidden>
   <ul id="files"></ul>
@@ -188,7 +200,7 @@ function readTrips(rows) {
   // The umlaut in Bolt's "Zahlung bestätigt" arrives garbled, so shorten that name
   const header = (rows[0] || []).map(name => String(name).startsWith("Zahlung best") ? "Zahlung" : name);
   const found = Object.entries(FORMATS).find(([, columns]) => Object.values(columns).every(c => header.includes(c)));
-  if (!found) throw new Error("Das ist keine bekannte Fahrtenliste (Uber, Bolt oder 31300).");
+  if (!found) throw new Error("Das ist keine bekannte Fahrtenliste (Uber oder Bolt).");
   const [source, columns] = found, trips = [], skipped = [];
   for (const row of rows.slice(1)) {
     const get = key => row[header.indexOf(columns[key])] ?? "";
