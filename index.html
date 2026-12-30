@@ -84,6 +84,12 @@
   .sheet th { font-size: 13px; font-weight: 500; }
   .sheet th small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; }
   .sheet td::before { content: none !important; }
+  .field { min-height: 18px; border-radius: 4px; cursor: text; }
+  .top .field { min-height: 28px; }
+  .field:hover { background: #fbf3d9; }
+  .field:focus { outline: 2px solid var(--taxi); background: #fff; }
+  .field[aria-invalid] { background: #fbe9e7; color: var(--error); }
+  .field.edited::after { content: "°"; }
   .sheet .weeks { margin: 16px 0 4px; font-size: 13px; line-height: 20px; font-weight: 500; }
   .sheet .origin { margin-top: 8px; color: var(--second); font-size: 11px; line-height: 16px; }
 
@@ -111,6 +117,8 @@
     .sheet th, .sheet td, .sheet td:last-child { height: 5.6mm; padding: 0 .5mm; }
     .sheet th { font-size: 8pt; }
     .sheet h3 { margin: 4mm 0 3mm; }
+    .sheet td .field { min-height: 0; }
+    .sheet .field { background: none; outline: 0; }
     .sheet .weeks { margin: 2.5mm 0 1mm; font-size: 8.5pt; line-height: 10pt; }
     .sheet .origin { margin-top: 1mm; font-size: 7.5pt; line-height: 10pt; }
     .sheet tr { break-inside: avoid; }
@@ -284,8 +292,9 @@ function readTrips(rows) {
 }
 
 // "123", "W 123 TX" and "W-123TX" are one taxi
+const plateKey = plate => plate.replace(/[^\p{L}\d]/gu, "").toUpperCase();
 function groupByTaxi(trips) {
-  const key = plate => plate.replace(/[^\p{L}\d]/gu, "").toUpperCase(), names = {}, taxis = {};
+  const key = plateKey, names = {}, taxis = {};
   for (const plate of trips.map(t => t.plate).sort()) names[key(plate)] = plate;
   for (const short of Object.keys(names).filter(k => /^\d+$/.test(k))) {
     const full = Object.keys(names).filter(k => k !== short && k.replace(/\D/g, "") === short);
@@ -383,6 +392,49 @@ const hhmm = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
 const dayOf = shift => Math.floor(shift[0].start / DAY) * DAY; // a shift counts on the day it began
 const workedOf = shifts => shifts.reduce((sum, s) => sum + s.at(-1).end - s[0].start - pausesOf(s).reduce((p, { from, to }) => p + to - from, 0), 0);
 
+/* Changes made by hand, kept in this browser: taxi -> { days: { day: { rows, auto } }, notes: { day: text }, names: { month: text } } */
+const STORE = "taxi-fahrzeiten";
+let edits = {};
+function loadEdits() {
+  try { edits = JSON.parse(localStorage.getItem(STORE)) || {}; } catch { edits = {}; }
+}
+function saveEdits() {
+  try { localStorage.setItem(STORE, JSON.stringify(edits)); }
+  catch { $("errors").replaceChildren(el("p", "", "Die Änderung konnte in diesem Browser nicht gespeichert werden. Bitte gleich als PDF speichern.")); }
+}
+
+// A shift as the three texts on the form, and back
+const textsOf = shifts => shifts.map(s => [clock(s[0].start), clock(s.at(-1).end), pausesOf(s).map(({ from, to }) => `${clock(from)}–${clock(to)}`).join(" / ") || "–"]);
+const isBlank = text => text === "" || text === "–" || text === "-";
+
+function parseTime(text) { // 20:30, 20.30, 2030 or 20
+  const m = /^(\d{1,2})(?:[:.]?(\d\d))?$/.exec(text.trim());
+  if (!m || m[1] > 23 || m[2] > 59) throw new Error(`„${text.trim()}“ ist keine Uhrzeit. Bitte so eintragen: 20:30`);
+  return m[1] * 60 + +(m[2] || 0);
+}
+
+function parseShift(day, [start, end, pauses]) {
+  if (isBlank(start) && isBlank(end) && isBlank(pauses)) return null;
+  if (isBlank(start) || isBlank(end)) throw new Error("Bitte Arbeitsbeginn und Arbeitsende eintragen.");
+  const after = (time, earliest) => time < earliest ? time + DAY : time; // past midnight
+  const begin = day + parseTime(start), finish = after(day + parseTime(end), begin), blocks = [{ start: begin, end: finish }];
+  let free = begin;
+  for (const pause of isBlank(pauses) ? [] : pauses.split(/[/,;]/)) {
+    const times = pause.split(/[–—-]/);
+    if (times.length !== 2) throw new Error("Bitte Pausen so eintragen: 23:30–00:00 / 02:00–02:15");
+    const from = after(day + parseTime(times[0]), begin), to = after(day + parseTime(times[1]), from);
+    if (from < free || to > finish) throw new Error(`Die Pause ${pause.trim()} liegt außerhalb der Arbeitszeit oder nicht in der richtigen Reihenfolge.`);
+    blocks.at(-1).end = from - STANDBY; // pausesOf() takes the standby off again
+    blocks.push({ start: to + STANDBY, end: finish });
+    free = to;
+  }
+  return blocks;
+}
+
+// The shifts from the lists, with the days changed by hand in their place
+const withEdits = (shifts, days) => [...shifts.filter(s => !days[dayOf(s)]),
+  ...Object.entries(days).flatMap(([day, { rows }]) => rows.map(row => parseShift(+day, row)))];
+
 // Working time from Monday to Sunday. A week can reach into the next month, so this needs all shifts of the driver.
 function weekTotals(month, shifts, listedDays) {
   const first = toMinutes(`${month}-01`), head = el("tr"), row = el("tr");
@@ -402,19 +454,85 @@ function weekTotals(month, shifts, listedDays) {
 
 // The paper form "Arbeitszeitaufzeichnungen": a shift stands on the day it began.
 // A day off gets a dash. A day on which no driver has a trip stays empty, its list is probably missing.
-function sheet(name, month, shifts, listedDays) {
-  const first = toMinutes(`${month}-01`), body = el("tbody");
+// Every field can be changed. "changed" runs after each change, "failed" gets the message for a wrong entry.
+function sheet(person, month, shifts, listedDays, edit, changed = () => {}, failed = () => {}) {
+  const first = toMinutes(`${month}-01`), body = el("tbody"), weeks = el("div");
+  const read = field => field.textContent.replace(/\u2060/g, "").replace(/\s+/g, " ").trim();
+  const write = (field, text) => { field.textContent = text.replace(/(\d)–(\d)/g, "$1\u2060–\u2060$2"); }; // a pause never breaks over two lines
+  const newField = (label, text) => {
+    const field = el("div", "field");
+    write(field, text);
+    field.setAttribute("contenteditable", "plaintext-only");
+    field.setAttribute("role", "textbox");
+    field.setAttribute("aria-label", label);
+    field.onfocus = () => getSelection().selectAllChildren(field); // with Tab, typing replaces the old text
+    field.onkeydown = event => { if (event.key === "Enter") { event.preventDefault(); field.blur(); } };
+    return field;
+  };
+  // A single text, like the name or a note. Emptying it brings back the one from the lists.
+  const textField = (label, store, key, original) => {
+    const field = newField(label, store[key] ?? original);
+    field.onblur = () => {
+      const text = read(field);
+      if (text === (store[key] ?? original)) return;
+      if (text && text !== original) store[key] = text; else { delete store[key]; write(field, original); }
+      saveEdits();
+      changed();
+    };
+    return field;
+  };
+  const showWeeks = () => {
+    const known = new Set([...listedDays, ...Object.keys(edit.days).map(Number)]);
+    const byHand = Object.keys(edit.days).some(date => monthOf(+date) === month);
+    weeks.replaceChildren(...weekTotals(month, withEdits(shifts, edit.days), known), byHand ? el("p", "origin", "° Von Hand eingetragen") : "");
+  };
+
   for (let date = first; monthOf(date) === month; date += DAY) {
-    const today = shifts.filter(s => dayOf(s) === date), number = String((date - first) / DAY + 1);
-    const none = listedDays.has(date) ? "–" : "";
-    if (!today.length) { body.append(el("tr", "", ...[number, none, none, none, none, ""].map(text => el("td", "", text)))); continue; }
-    today.forEach((s, i) => {
-      const whole = text => { const cell = el("td", "", text); cell.rowSpan = today.length; return cell; };
-      body.append(el("tr", "", ...(i ? [] : [whole(number)]), el("td", "", clock(s[0].start)), el("td", "", clock(s.at(-1).end)),
-        el("td", "", pausesOf(s).map(({ from, to }) => `${clock(from)}\u2060–\u2060${clock(to)}`).join(" / ") || "–"),
-        ...(i ? [] : [whole(hhmm(workedOf(today))), whole("")])));
+    const number = (date - first) / DAY + 1, auto = textsOf(shifts.filter(s => dayOf(s) === date));
+    const rows = edit.days[date]?.rows ?? auto, none = edit.days[date] || listedDays.has(date) ? "–" : "";
+    const total = el("td"), fields = (rows.length ? rows : [[none, none, none]]).map(row =>
+      row.map((text, i) => newField(`Tag ${number}, ${["Arbeitsbeginn", "Arbeitsende", "Pause"][i]}`, text)));
+    const refresh = () => {
+      const day = edit.days[date];
+      total.textContent = day || auto.length ? (day?.rows ?? auto).length ? hhmm(workedOf(withEdits(shifts, edit.days).filter(s => dayOf(s) === date))) : "–" : none;
+      fields.forEach((row, i) => row.forEach((field, k) =>
+        field.classList.toggle("edited", !!day && (day.rows.length !== auto.length || read(field) !== auto[i]?.[k]))));
+    };
+    const commit = event => {
+      if (fields.flat().includes(event.relatedTarget)) return; // still filling in this day
+      let parsed;
+      try { parsed = fields.map(row => parseShift(date, row.map(read))); }
+      catch (error) {
+        fields.flat().forEach(field => field.setAttribute("aria-invalid", "true"));
+        total.textContent = "";
+        failed(date, `Tag ${number}: ${error.message}`);
+        return;
+      }
+      fields.flat().forEach(field => field.removeAttribute("aria-invalid"));
+      failed(date, "");
+      const before = JSON.stringify(edit.days[date]), now = textsOf(parsed.filter(Boolean));
+      if (JSON.stringify(now) === JSON.stringify(auto)) delete edit.days[date]; else edit.days[date] = { rows: now, auto: JSON.stringify(auto) };
+      parsed.forEach((shift, i) => (shift ? textsOf([shift])[0] : edit.days[date] ? ["–", "–", "–"] : [none, none, none]).forEach((text, k) => write(fields[i][k], text)));
+      refresh();
+      if (JSON.stringify(edit.days[date]) === before) return;
+      saveEdits();
+      showWeeks();
+      changed();
+    };
+    fields.forEach((row, i) => {
+      const cells = row.map(field => { field.onblur = commit; return el("td", "", field); });
+      if (!i) {
+        const day = el("td", "", String(number)), note = el("td", "", textField(`Tag ${number}, Notizen`, edit.notes, date, ""));
+        day.rowSpan = total.rowSpan = note.rowSpan = fields.length;
+        cells.unshift(day);
+        cells.push(total, note);
+      }
+      body.append(el("tr", "", ...cells));
     });
+    refresh();
   }
+  showWeeks();
+
   const table = el("table"), head = el("tr"), widths = [5, 12, 11, 44, 13, 15];
   [["Tag"], ["Arbeitsbeginn"], ["Arbeitsende"], ["Pause", "von – bis"], ["Tagesarbeitszeit", "(ohne Pausen)"], ["Notizen"]].forEach(([title, small], i) => {
     const cell = el("th", "", title, small ? el("small", "", small) : "");
@@ -424,19 +542,41 @@ function sheet(name, month, shifts, listedDays) {
   });
   table.append(el("thead", "", head), body);
   return el("div", "sheet",
-    el("div", "top", el("div", "", name || "\u00a0", el("small", "", "Nachname und Vorname")), el("div", "", monthName(month), el("small", "", "Monat und Jahr"))),
-    el("h3", "", "Arbeitszeitaufzeichnungen"), table, ...weekTotals(month, shifts, listedDays),
+    el("div", "top", el("div", "", textField("Nachname und Vorname", edit.names, month, person.name), el("small", "", "Nachname und Vorname")),
+      el("div", "", monthName(month), el("small", "", "Monat und Jahr"))),
+    el("h3", "", "Arbeitszeitaufzeichnungen"), table, weeks,
     el("p", "origin", "Erstellt aus den Fahrtenlisten. Arbeitsbeginn ist die erste Bestellung, Arbeitsende das Ende der letzten Fahrt."));
 }
 
 function personSheet(person, month, listedDays) {
   const shifts = findShifts(person.trips), plates = person.plates.join(", ");
   if (!shifts.some(s => monthOf(s[0].start) === month)) return "";
-  const save = el("button", "", "Als PDF speichern"), title = person.name || plates;
-  const section = el("section", "person", el("div", "", el("h2", "", person.name ? `${title}, ${plates}` : title), save),
+  const edit = edits[plateKey(person.plates[0])] ??= { days: {}, notes: {}, names: {} };
+  const inMonth = store => Object.keys(store).filter(date => monthOf(+date) === month);
+  const name = () => edit.names[month] ?? person.name, problems = {};
+  const save = el("button", "", "Als PDF speichern"), undo = el("button", "", "Änderungen verwerfen"), title = el("h2"), problem = el("p", "warn");
+  problem.setAttribute("role", "alert");
+  const changed = () => {
+    title.textContent = name() ? `${name()}, ${plates}` : plates;
+    undo.hidden = !inMonth(edit.days).length && !inMonth(edit.notes).length && edit.names[month] === undefined;
+  };
+  const failed = (date, message) => { problems[date] = message; problem.textContent = Object.values(problems).filter(Boolean).join(" "); };
+  // A list added later can bring more trips for a day that was changed by hand
+  const outdated = inMonth(edit.days).filter(date => edit.days[date].auto !== JSON.stringify(textsOf(shifts.filter(s => dayOf(s) === +date))))
+    .map(date => new Date(date * 60000).getUTCDate());
+  const section = el("section", "person", el("div", "", title, undo, save), problem,
     person.others.length ? el("p", "warn", `Achtung: In diesem Taxi steht auch ${person.others.join(", ")}. Dieses Blatt enthält die Fahrten von allen.`) : "",
-    el("div", "scroll", sheet(person.name, month, shifts, listedDays)));
-  save.onclick = () => savePdf(`Arbeitszeit ${title} ${month}`, section);
+    outdated.length ? el("p", "warn", `Bitte prüfen: Die Listen enthalten jetzt andere Zeiten als bei der Änderung von Hand (Tag ${outdated.join(", ")}).`) : "",
+    el("div", "scroll", sheet(person, month, shifts, listedDays, edit, changed, failed)));
+  changed();
+  save.onclick = () => savePdf(`Arbeitszeit ${name() || plates} ${month}`, section);
+  undo.onclick = () => {
+    if (!confirm(`Alle Änderungen von Hand für ${name() || plates} im ${monthName(month)} verwerfen?`)) return;
+    for (const store of [edit.days, edit.notes]) for (const date of inMonth(store)) delete store[date];
+    delete edit.names[month];
+    saveEdits();
+    section.replaceWith(personSheet(person, month, listedDays));
+  };
   return section;
 }
 
@@ -452,6 +592,8 @@ function showSheets(byTaxi, trips) {
 
 // The browser's print window saves the PDF, and the page title becomes the file name
 function savePdf(name, section) {
+  const wrong = (section ?? $("sheets")).querySelector("[aria-invalid]");
+  if (wrong) { wrong.focus(); wrong.closest(".person").scrollIntoView(); return; }
   const title = document.title;
   document.title = name;
   document.body.classList.toggle("one", !!section);
@@ -482,6 +624,7 @@ function show() {
   $("notes").replaceChildren(...[
     any && "Unterbrechungen unter 30 Minuten zählen als Fahrzeit.",
     any && "Vor und nach jeder Pause ist 1 Minute Bereitschaft eingerechnet (Annahme, steht nicht in den Listen).",
+    any && "Zum Ändern im Blatt auf ein Feld klicken. Von Hand eingetragene Zeiten sind mit ° markiert. Änderungen bleiben nur in diesem Browser gespeichert.",
     any && "Für Nachtschichten am Monatsanfang und Monatsende bitte auch die Listen vom Vormonat und Folgemonat hinzufügen.",
     has("Bolt") && "Bolt-Listen enden um Mitternacht. Bei Nachtschichten bitte auch die Bolt-Liste vom nächsten Tag hinzufügen.",
     has("31300") && "31300 nennt nur eine Uhrzeit pro Auftrag, daher ist die Dauer dieser Fahrten unbekannt.",
@@ -511,6 +654,8 @@ async function addFiles(list) {
   show();
 }
 
+loadEdits();
+onstorage = event => { if (event.key === STORE) { loadEdits(); show(); } }; // changed in another tab
 view(true);
 $("showSheets").onclick = () => view(true);
 $("showDetails").onclick = () => view(false);
@@ -544,10 +689,15 @@ if (location.hash === "#test") {
   same(groupByDriver({ "W-1TX": [by(["Max Muster"]), by(["Muster", "Max"])], "W-2TX": [by(["Muster", "Max"]), by(["Eva Beispiel"])] })
     .map(p => [p.name, p.plates.length, p.others]), [["Muster Max", 2, ["Eva Beispiel"]]]);
   const june = toMinutes("2024-06-01"), at = (a, b) => ({ start: june + a, end: june + b });
-  const rows = [...sheet("", "2024-06", [[at(1230, 1410), at(1440, 1620)], [at(DAY, DAY + 60)], [at(DAY + 600, DAY + 690)]], new Set([june, june + 2 * DAY])).querySelector("tbody").rows]
+  const rows = [...sheet({ name: "" }, "2024-06", [[at(1230, 1410), at(1440, 1620)], [at(DAY, DAY + 60)], [at(DAY + 600, DAY + 690)]], new Set([june, june + 2 * DAY]), { days: {}, notes: {}, names: {} }).querySelector("tbody").rows]
     .map(row => [...row.cells].map(c => c.textContent.replace(/\u2060/g, "")).join("|"));
   same(rows.slice(0, 5), ["1|20:30|03:00|23:31–23:59|6:02|", "2|00:00|01:00|–|2:30|", "10:00|11:30|–", "3|–|–|–|–|", "4|||||"]);
   same(rows.length, 31);
+  const typed = parseShift(june, ["2030", "3", "23:30 - 0:00 / 2:00-2:15"]);
+  same([textsOf([typed])[0], workedOf([typed])], [["20:30", "03:00", "23:30–00:00 / 02:00–02:15"], 345]);
+  same(parseShift(june, ["–", "", "–"]), null);
+  const fails = texts => { try { parseShift(june, texts); return false; } catch { return true; } };
+  same([["20:00", "–", "–"], ["25:00", "3:00", "–"], ["20:00", "3:00", "4:00–4:30"], ["20:00", "3:00", "1:00–1:30 / 23:00–23:30"], ["20:00", "3:00", "23:00"]].map(fails), [true, true, true, true, true]);
   // June 2024 starts on a Saturday, so its first week began on 27 May
   const week = weekTotals("2024-06", [[at(-DAY, -DAY + 60)], [at(DAY, DAY + 90)], [at(2 * DAY, 2 * DAY + 30)]], new Set([-5, -4, -3, -2, -1, 0, 1, 2].map(i => june + i * DAY)))[1];
   same([...week.rows].map(row => [...row.cells].filter((_, i) => i < 2 || i === 5).map(c => c.textContent)), [["27.5. – 2.6.", "3.6. – 9.6.", "Monat gesamt"], ["2:30", "0:30 *", "2:00"]]);
