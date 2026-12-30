@@ -94,6 +94,7 @@
 // Everything runs in this page, the files never leave the computer.
 // All times are in minutes since 1970, exactly as written in the export (no time zones).
 const PAUSE = 30;          // a gap this long counts as a pause
+const STANDBY = 1;         // assumed waiting time before and after each pause, not in the exports
 // shortcut: a gap this long ends the shift, change it if real pauses get longer or rests shorter
 const NEW_SHIFT = 6 * 60;
 
@@ -254,9 +255,11 @@ const duration = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m 
 function shiftCard(blocks, longest) {
   const begin = blocks[0].start, finish = blocks.at(-1).end, span = Math.max(finish - begin, 1);
   const driving = blocks.reduce((sum, b) => sum + b.end - b.start, 0);
+  const standby = 2 * STANDBY * (blocks.length - 1);
   const summary = el("div", "", el("h3", "", day(begin)), el("p", "range", range(begin, finish)),
     el("dl", "", el("div", "", el("dt", "", "Fahrzeit"), el("dd", "", duration(driving))),
-                 el("div", "", el("dt", "", "Pausen"), el("dd", "", duration(finish - begin - driving)))));
+                 el("div", "", el("dt", "", "Pausen"), el("dd", "", duration(finish - begin - driving - standby))),
+                 standby ? el("div", "", el("dt", "", "Bereitschaft"), el("dd", "", duration(standby))) : ""));
 
   // Every shift uses the same scale, so their lengths can be compared
   const line = el("div", "line"), hours = el("div", "hours"), table = el("table");
@@ -267,7 +270,10 @@ function shiftCard(blocks, longest) {
     bar.style.left = `${(b.start - begin) / span * 100}%`;
     bar.style.width = `${(b.end - b.start) / span * 100}%`;
     line.append(bar);
-    if (i) body.append(el("tr", "pause", el("td", "", "Pause"), el("td", "", range(blocks[i - 1].end, b.start)), el("td", "", duration(b.start - blocks[i - 1].end))));
+    if (i) {
+      const from = blocks[i - 1].end + STANDBY, to = b.start - STANDBY;
+      body.append(el("tr", "pause", el("td", "", "Pause"), el("td", "", range(from, to)), el("td", "", duration(to - from))));
+    }
     const known = b.end > b.start;
     body.append(el("tr", "", el("td", "", "Fahrt"), el("td", "", known ? range(b.start, b.end) : clock(b.start)), el("td", "", known ? duration(b.end - b.start) : "unbekannt")));
   });
@@ -290,6 +296,7 @@ function show() {
   const skipped = new Set(loaded.flatMap(f => f.skipped)).size, has = source => loaded.some(f => f.source === source);
   $("notes").replaceChildren(...[
     any && "Unterbrechungen unter 30 Minuten zählen als Fahrzeit.",
+    any && "Vor und nach jeder Pause ist 1 Minute Bereitschaft eingerechnet (Annahme, steht nicht in den Listen).",
     has("Bolt") && "Bolt-Listen enden um Mitternacht. Bei Nachtschichten bitte auch die Bolt-Liste vom nächsten Tag hinzufügen.",
     has("31300") && "31300 nennt nur eine Uhrzeit pro Auftrag, daher ist die Dauer dieser Fahrten unbekannt.",
     skipped && `Nicht mitgezählt, weil keine abgeschlossene Fahrt (z. B. storniert): ${skipped}`,
@@ -336,6 +343,9 @@ if (location.hash === "#test") {
   same(Object.keys(groupByTaxi([trip(0, 1), trip(0, 1, "1")])), ["W-1TX"]);
   same(Object.keys(groupByTaxi([trip(0, 1), trip(0, 1, "1"), trip(0, 1, "W-1ATX")])).length, 3);
   same(parseCsv('a,"b, ""c"""\r\nd'), [["a", 'b, "c"'], ["d"]]);
+  const card = shiftCard([{ start: 1032, end: 1073 }, { start: 1135, end: 1140 }], 108);
+  same(card.querySelector(".pause").textContent, "Pause17:54 – 18:541 h 00 min");
+  same([...card.querySelectorAll("dd")].map(d => d.textContent), ["46 min", "1 h 00 min", "2 min"]);
   document.title = "Self-check OK";
 }
 </script>
