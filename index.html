@@ -62,6 +62,30 @@
   .pause { color: var(--second); }
   .pause td:first-child::before { background: #d6d6d1; }
 
+  #views { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  #views button { height: 40px; padding: 0 16px; }
+  #month { height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; }
+  #month:focus-visible { outline: 3px solid var(--taxi); outline-offset: 2px; }
+  #views button[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  #views #pdfs { margin-left: auto; }
+  .person { margin-top: 40px; }
+  .person > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .person h2 { flex: 1; font-size: 20px; line-height: 28px; font-weight: 600; }
+  .person .warn { margin-top: 8px; color: var(--error); font-size: 14px; line-height: 20px; }
+  .scroll { overflow-x: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+  /* The paper form, sized like A4 */
+  .sheet { min-width: 920px; padding: 40px 48px; }
+  .sheet .top { display: flex; justify-content: space-between; gap: 48px; }
+  .sheet .top div { flex: 1; font-size: 18px; line-height: 28px; }
+  .sheet .top small { display: block; border-top: 1px solid #b9b9b3; color: var(--second); font-size: 12px; line-height: 20px; }
+  .sheet h3 { margin: 20px 0 16px; font-size: 20px; line-height: 28px; font-weight: 500; text-align: center; }
+  .sheet table { max-width: none; margin: 0; font-size: 14px; line-height: 18px; }
+  .sheet th, .sheet td, .sheet td:last-child { height: 26px; padding: 3px 6px; border: 1px solid #55554f; text-align: center; }
+  .sheet th { font-size: 13px; font-weight: 500; }
+  .sheet th small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; }
+  .sheet td::before { content: none !important; }
+  .sheet .origin { margin-top: 8px; color: var(--second); font-size: 11px; line-height: 16px; }
+
   @media (max-width: 720px) {
     main { padding: 20px 16px 48px; }
     h1 { flex-basis: 100%; }
@@ -69,10 +93,25 @@
     #empty h2 { font-size: 36px; line-height: 44px; }
     .shift { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
   }
+  @page { size: A4; margin: 10mm 12mm; }
   @media print {
     body { background: #fff; }
     button { display: none; }
     .shift { break-inside: avoid; }
+    #views, body.sheets header, body.sheets #files, body.sheets #notes, body.sheets #errors, .person > :not(.scroll) { display: none !important; }
+    main, .sheet { max-width: none; padding: 0; }
+    .person { margin: 0; break-after: page; }
+    .person:last-child { break-after: auto; }
+    body.one .person:not(.only) { display: none; }
+    body.one .person { break-after: auto; }
+    .scroll { overflow: visible; margin: 0; border: 0; }
+    .sheet { min-width: 0; }
+    .sheet table { width: calc(100% - 1px); font-size: 8.5pt; line-height: 10pt; }
+    .sheet th, .sheet td, .sheet td:last-child { height: 6mm; padding: .3mm .5mm; }
+    .sheet th { font-size: 8pt; }
+    .sheet h3 { margin: 4mm 0 3mm; }
+    .sheet .origin { margin-top: 1mm; font-size: 7.5pt; line-height: 10pt; }
+    .sheet tr { break-inside: avoid; }
     * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   }
 </style>
@@ -91,7 +130,7 @@
       <text x="68" y="41" text-anchor="middle" font-size="28" font-weight="700" letter-spacing="2" fill="#1c1c1a">TAXI</text>
     </svg>
     <h2>Willkommen</h2>
-    <p>Fügen Sie Ihre Fahrtenlisten von Uber und Bolt hinzu und sehen Sie für jedes Taxi die Fahrzeiten und Pausen.</p>
+    <p>Fügen Sie Ihre Fahrtenlisten von Uber und Bolt hinzu und Sie erhalten für jeden Fahrer die Arbeitszeitaufzeichnungen.</p>
     <button id="choose" class="primary">Dateien auswählen</button>
     <p class="hint">Sie können mehrere Dateien auf einmal auswählen oder auf diese Seite ziehen. Ihre Dateien bleiben auf diesem Gerät.</p>
   </section>
@@ -99,6 +138,13 @@
   <ul id="files"></ul>
   <div id="errors" role="alert"></div>
   <div id="notes"></div>
+  <div id="views" hidden>
+    <button id="showSheets">Arbeitszeitblätter</button>
+    <button id="showDetails">Einzelne Fahrzeiten</button>
+    <select id="month" aria-label="Monat"></select>
+    <button id="pdfs" class="primary">Alle als PDF speichern</button>
+  </div>
+  <div id="sheets"></div>
   <div id="taxis"></div>
 </main>
 <script>
@@ -195,6 +241,14 @@ function clockMinutes(value) {
   return m[1] * 60 + +m[2];
 }
 
+// Bolt writes "Güney" as "GÃ¼ney": UTF-8 bytes read as Windows characters. Turn that back.
+const WINDOWS = new TextDecoder("windows-1252").decode(Uint8Array.from({ length: 256 }, (_, i) => i));
+function repair(text) {
+  const bytes = [...text].map(c => WINDOWS.indexOf(c));
+  if (bytes.includes(-1)) return text;
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes)); } catch { return text; }
+}
+
 function readTrips(rows) {
   rows = rows.map(splitPacked);
   // The umlaut in Bolt's "Zahlung bestätigt" arrives garbled, so shorten that name
@@ -219,7 +273,10 @@ function readTrips(rows) {
       end = toMinutes(end);
     }
     if (end < start) { skip(); continue; }
-    trips.push({ plate, start, end });
+    // Uber gives surname and first name, Bolt only the whole name
+    const driver = ["Nachname des Fahrers", "Vorname des Fahrers", "Fahrer Name"]
+      .map(name => repair(String(row[header.indexOf(name)] ?? "").trim())).filter(name => /\p{L}/u.test(name));
+    trips.push({ plate, start, end, driver: driver.length ? driver : undefined });
   }
   return { source, trips, skipped };
 }
@@ -246,6 +303,24 @@ function findShifts(trips) {
     else block.end = Math.max(block.end, end);
   }
   return shifts;
+}
+
+const pausesOf = blocks => blocks.slice(1).map((b, i) => ({ from: blocks[i].end + STANDBY, to: b.start - STANDBY }));
+
+// One entry per driver. The name comes from the trips of a taxi, as each taxi has one driver.
+function groupByDriver(taxis) {
+  const people = {}, words = name => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
+  for (const [plate, trips] of Object.entries(taxis)) {
+    const names = {};
+    for (const { driver } of trips) if (driver) (names[driver.join(" ")] ??= { parts: driver.length, trips: 0 }).trips++;
+    const [name = "", ...others] = Object.keys(names).sort((a, b) => names[b].parts - names[a].parts || names[b].trips - names[a].trips);
+    const person = people[name || plate] ??= { name, plates: [], trips: [], others: [] };
+    person.plates.push(plate);
+    person.trips.push(...trips);
+    // Uber and Bolt may spell one person differently, but then at least one word is the same
+    person.others.push(...others.filter(other => !words(other).some(word => words(name).includes(word))));
+  }
+  return Object.values(people);
 }
 
 /* ---------- Page ---------- */
@@ -283,7 +358,7 @@ function shiftCard(blocks, longest) {
     bar.style.width = `${(b.end - b.start) / span * 100}%`;
     line.append(bar);
     if (i) {
-      const from = blocks[i - 1].end + STANDBY, to = b.start - STANDBY;
+      const { from, to } = pausesOf(blocks)[i - 1];
       body.append(el("tr", "pause", el("td", "", "Pause"), el("td", "", range(from, to)), el("td", "", duration(to - from))));
     }
     const known = b.end > b.start;
@@ -299,22 +374,103 @@ function shiftCard(blocks, longest) {
   return el("article", "shift", summary, el("div", "", chart, table));
 }
 
+const DAY = 24 * 60, monthOf = t => new Date(t * 60000).toISOString().slice(0, 7);
+const monthName = month => new Date(`${month}-01`).toLocaleDateString("de-AT", { month: "long", year: "numeric", timeZone: "UTC" });
+const hhmm = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+
+// The paper form "Arbeitszeitaufzeichnungen": a shift stands on the day it began.
+// A day off gets a dash. A day on which no driver has a trip stays empty, its list is probably missing.
+function sheet(name, month, shifts, listedDays) {
+  const first = toMinutes(`${month}-01`), body = el("tbody");
+  for (let date = first; monthOf(date) === month; date += DAY) {
+    const today = shifts.filter(s => Math.floor(s[0].start / DAY) * DAY === date), number = String((date - first) / DAY + 1);
+    const none = listedDays.has(date) ? "–" : "";
+    if (!today.length) { body.append(el("tr", "", ...[number, none, none, none, none, ""].map(text => el("td", "", text)))); continue; }
+    const worked = today.reduce((sum, s) => sum + s.at(-1).end - s[0].start - pausesOf(s).reduce((p, { from, to }) => p + to - from, 0), 0);
+    today.forEach((s, i) => {
+      const whole = text => { const cell = el("td", "", text); cell.rowSpan = today.length; return cell; };
+      body.append(el("tr", "", ...(i ? [] : [whole(number)]), el("td", "", clock(s[0].start)), el("td", "", clock(s.at(-1).end)),
+        el("td", "", pausesOf(s).map(({ from, to }) => `${clock(from)}\u2060–\u2060${clock(to)}`).join(" / ") || "–"),
+        ...(i ? [] : [whole(hhmm(worked)), whole("")])));
+    });
+  }
+  const table = el("table"), head = el("tr"), widths = [5, 12, 11, 44, 13, 15];
+  [["Tag"], ["Arbeitsbeginn"], ["Arbeitsende"], ["Pause", "von – bis"], ["Tagesarbeitszeit", "(ohne Pausen)"], ["Notizen"]].forEach(([title, small], i) => {
+    const cell = el("th", "", title, small ? el("small", "", small) : "");
+    cell.scope = "col";
+    cell.style.width = `${widths[i]}%`;
+    head.append(cell);
+  });
+  table.append(el("thead", "", head), body);
+  return el("div", "sheet",
+    el("div", "top", el("div", "", name || "\u00a0", el("small", "", "Nachname und Vorname")), el("div", "", monthName(month), el("small", "", "Monat und Jahr"))),
+    el("h3", "", "Arbeitszeitaufzeichnungen"), table,
+    el("p", "origin", "Erstellt aus den Fahrtenlisten. Arbeitsbeginn ist die erste Bestellung, Arbeitsende das Ende der letzten Fahrt."));
+}
+
+function personSheet(person, month, listedDays) {
+  const shifts = findShifts(person.trips).filter(s => monthOf(s[0].start) === month), plates = person.plates.join(", ");
+  if (!shifts.length) return "";
+  const save = el("button", "", "Als PDF speichern"), title = person.name || plates;
+  const section = el("section", "person", el("div", "", el("h2", "", person.name ? `${title}, ${plates}` : title), save),
+    person.others.length ? el("p", "warn", `Achtung: In diesem Taxi steht auch ${person.others.join(", ")}. Dieses Blatt enthält die Fahrten von allen.`) : "",
+    el("div", "scroll", sheet(person.name, month, shifts, listedDays)));
+  save.onclick = () => savePdf(`Arbeitszeit ${title} ${month}`, section);
+  return section;
+}
+
+function showSheets(byTaxi, trips) {
+  const listedDays = new Set(trips.map(t => Math.floor(t.start / DAY) * DAY)), months = {};
+  for (const { start } of trips) months[monthOf(start)] = (months[monthOf(start)] || 0) + 1;
+  // A list can start the evening before, so open the month with the most trips
+  const names = Object.keys(months).sort(), main = [...names].sort((a, b) => months[b] - months[a])[0];
+  $("month").replaceChildren(...names.map(month => new Option(monthName(month), month, false, month === main)));
+  const people = groupByDriver(byTaxi).sort((a, b) => a.name.localeCompare(b.name, "de"));
+  ($("month").onchange = () => $("sheets").replaceChildren(...people.map(person => personSheet(person, $("month").value, listedDays))))();
+}
+
+// The browser's print window saves the PDF, and the page title becomes the file name
+function savePdf(name, section) {
+  const title = document.title;
+  document.title = name;
+  document.body.classList.toggle("one", !!section);
+  section?.classList.add("only");
+  addEventListener("afterprint", () => {
+    document.title = title;
+    document.body.classList.remove("one");
+    section?.classList.remove("only");
+  }, { once: true });
+  print();
+}
+
+function view(sheets) {
+  document.body.classList.toggle("sheets", sheets);
+  $("sheets").hidden = $("month").hidden = $("pdfs").hidden = !sheets;
+  $("taxis").hidden = sheets;
+  $("showSheets").setAttribute("aria-pressed", sheets);
+  $("showDetails").setAttribute("aria-pressed", !sheets);
+}
+
 function show() {
   const loaded = [...files.values()], any = loaded.length > 0;
   $("empty").hidden = any;
-  $("clear").hidden = $("more").hidden = !any;
+  $("clear").hidden = $("more").hidden = $("views").hidden = !any;
   $("files").replaceChildren(...loaded.map(f => el("li", "", el("b", "", f.source), f.name)));
 
   const skipped = new Set(loaded.flatMap(f => f.skipped)).size, has = source => loaded.some(f => f.source === source);
   $("notes").replaceChildren(...[
     any && "Unterbrechungen unter 30 Minuten zählen als Fahrzeit.",
     any && "Vor und nach jeder Pause ist 1 Minute Bereitschaft eingerechnet (Annahme, steht nicht in den Listen).",
+    any && "Für Nachtschichten am Monatsanfang und Monatsende bitte auch die Listen vom Vormonat und Folgemonat hinzufügen.",
     has("Bolt") && "Bolt-Listen enden um Mitternacht. Bei Nachtschichten bitte auch die Bolt-Liste vom nächsten Tag hinzufügen.",
     has("31300") && "31300 nennt nur eine Uhrzeit pro Auftrag, daher ist die Dauer dieser Fahrten unbekannt.",
     skipped && `Nicht mitgezählt, weil keine abgeschlossene Fahrt (z. B. storniert): ${skipped}`,
   ].filter(Boolean).map(text => el("p", "", text)));
 
-  const taxis = Object.entries(groupByTaxi(loaded.flatMap(f => f.trips))).sort(([a], [b]) => a.localeCompare(b, "de", { numeric: true }))
+  const trips = loaded.flatMap(f => f.trips), byTaxi = groupByTaxi(trips);
+  showSheets(byTaxi, trips);
+
+  const taxis = Object.entries(byTaxi).sort(([a], [b]) => a.localeCompare(b, "de", { numeric: true }))
     .map(([plate, trips]) => [plate, findShifts(trips)]);
   const longest = Math.max(1, ...taxis.flatMap(([, shifts]) => shifts.map(s => s.at(-1).end - s[0].start)));
   $("taxis").replaceChildren(...taxis.map(([plate, shifts]) =>
@@ -334,6 +490,10 @@ async function addFiles(list) {
   show();
 }
 
+view(true);
+$("showSheets").onclick = () => view(true);
+$("showDetails").onclick = () => view(false);
+$("pdfs").onclick = () => savePdf(`Arbeitszeitaufzeichnungen ${$("month").value}`);
 $("choose").onclick = $("more").onclick = () => $("input").click();
 $("input").onchange = async () => { await addFiles([...$("input").files]); $("input").value = ""; };
 $("clear").onclick = () => { files.clear(); $("errors").replaceChildren(); show(); };
@@ -358,6 +518,15 @@ if (location.hash === "#test") {
   const card = shiftCard([{ start: 1032, end: 1073 }, { start: 1135, end: 1140 }], 108);
   same(card.querySelector(".pause").textContent, "Pause17:54 – 18:541 h 00 min");
   same([...card.querySelectorAll("dd")].map(d => d.textContent), ["46 min", "1 h 00 min", "2 min"]);
+  same([repair("GÃ¼ney"), repair("Güney"), repair("Ünal")], ["Güney", "Güney", "Ünal"]);
+  const by = (driver, plate = "W-1TX") => ({ ...trip(0, 1, plate), driver });
+  same(groupByDriver({ "W-1TX": [by(["Max Muster"]), by(["Muster", "Max"])], "W-2TX": [by(["Muster", "Max"]), by(["Eva Beispiel"])] })
+    .map(p => [p.name, p.plates.length, p.others]), [["Muster Max", 2, ["Eva Beispiel"]]]);
+  const june = toMinutes("2024-06-01"), at = (a, b) => ({ start: june + a, end: june + b });
+  const rows = [...sheet("", "2024-06", [[at(1230, 1410), at(1440, 1620)], [at(DAY, DAY + 60)], [at(DAY + 600, DAY + 690)]], new Set([june, june + 2 * DAY])).querySelectorAll("tbody tr")]
+    .map(row => [...row.cells].map(c => c.textContent.replace(/\u2060/g, "")).join("|"));
+  same(rows.slice(0, 5), ["1|20:30|03:00|23:31–23:59|6:02|", "2|00:00|01:00|–|2:30|", "10:00|11:30|–", "3|–|–|–|–|", "4|||||"]);
+  same(rows.length, 31);
   document.title = "Self-check OK";
 }
 </script>
